@@ -125,14 +125,20 @@ function updGhostPeer(p){const g=p.t&&p.t.gb;if(!g){if(p.gMesh)p.gMesh.visible=f
 // ---- sandbox ragdoll + gravity gun (local only) ----
 // F toggles the gravity gun, R spawns a ragdoll in front of you. Left click grabs a ragdoll, left click again launches it, right click drops it.
 let gunOn=false,gunHeld=null;const ragdolls=[];const grc=new THREE.Raycaster();
-function mkRagdoll(){const g=new THREE.Group(),mat=new THREE.MeshLambertMaterial({color:new THREE.Color(myCol)});
-  const part=(geo,m,x,y)=>{const o=new THREE.Mesh(geo,m);o.position.set(x,y,0);g.add(o);return o};
-  part(new THREE.SphereGeometry(0.18,12,10),new THREE.MeshLambertMaterial({color:0xf2d3b3}),0,1.5);
-  part(new THREE.BoxGeometry(0.4,0.6,0.25),mat,0,0.9);
-  const limbs=[part(new THREE.BoxGeometry(0.14,0.55,0.14),mat,0.3,0.9),part(new THREE.BoxGeometry(0.14,0.55,0.14),mat,-0.3,0.9),
-    part(new THREE.BoxGeometry(0.16,0.7,0.16),mat,0.12,0.35),part(new THREE.BoxGeometry(0.16,0.7,0.16),mat,-0.12,0.35)];
-  scene.add(g);const r={g,vel:new V3(),limbs,held:false,t:0,clone:true};ragdolls.push(r);return r}
-function spawnRagdoll(){if(!sbx)return;const r=mkRagdoll(),fw=new V3();r.limbs[0].rotation.x=curSw||0;r.limbs[1].rotation.x=-(curSw||0);camera.getWorldDirection(fw);fw.y=0;if(fw.length()>1e-4)fw.normalize();
+function mkRagdoll(){const g=new THREE.Group(),tint=new THREE.Color().setHSL(Math.random(),0.7,0.55);let limbs=[];
+  if(MODEL.scene){// the real player model, cloned, with a random colour
+    const c=THREE.SkeletonUtils.clone(MODEL.scene);c.scale.setScalar(1);c.position.set(0,0,0);c.updateMatrixWorld(true);let bx=new THREE.Box3().setFromObject(c);const hgt=Math.max(0.01,bx.max.y-bx.min.y);c.scale.setScalar(1.8/hgt);c.updateMatrixWorld(true);bx=new THREE.Box3().setFromObject(c);c.position.y=-bx.min.y;
+    c.traverse(o=>{if(o.isMesh){o.material=Array.isArray(o.material)?o.material.map(m=>{const n=m.clone();n.color.copy(tint);return n}):o.material.clone();if(!Array.isArray(o.material))o.material.color.copy(tint)}});
+    g.add(c);
+  }else{// fallback box figure while the model is loading
+    const mat=new THREE.MeshLambertMaterial({color:tint}),part=(geo,m,x,y)=>{const o=new THREE.Mesh(geo,m);o.position.set(x,y,0);g.add(o);return o};
+    part(new THREE.SphereGeometry(0.18,12,10),new THREE.MeshLambertMaterial({color:0xf2d3b3}),0,1.5);
+    part(new THREE.BoxGeometry(0.4,0.6,0.25),mat,0,0.9);
+    limbs=[part(new THREE.BoxGeometry(0.14,0.55,0.14),mat,0.3,0.9),part(new THREE.BoxGeometry(0.14,0.55,0.14),mat,-0.3,0.9),
+      part(new THREE.BoxGeometry(0.16,0.7,0.16),mat,0.12,0.35),part(new THREE.BoxGeometry(0.16,0.7,0.16),mat,-0.12,0.35)];
+  }
+  scene.add(g);const r={g,vel:new V3(),limbs,held:false,t:0};ragdolls.push(r);return r}
+function spawnRagdoll(){if(!sbx)return;const r=mkRagdoll(),fw=new V3();if(r.limbs.length){r.limbs[0].rotation.x=curSw||0;r.limbs[1].rotation.x=-(curSw||0)}camera.getWorldDirection(fw);fw.y=0;if(fw.length()>1e-4)fw.normalize();
   r.g.position.copy(rig.position).addScaledVector(fw,3)}
 function gunDir(){const fw=new V3();camera.getWorldDirection(fw);return fw}
 function gunRelease(){if(gunHeld){gunHeld.held=false;gunHeld=null}}
@@ -153,7 +159,7 @@ function updRagdolls(dt){
       if(res.ground){const f=Math.max(0,1-8*dt);r.vel.x*=f;r.vel.z*=f}}
     const moving=Math.hypot(r.vel.x,r.vel.z)>0.5;
     const sw=r.held?Math.sin(r.t*12)*0.9:(moving?Math.sin(r.t*8)*0.5:Math.sin(r.t*2)*0.05);
-    r.limbs[0].rotation.x=sw;r.limbs[1].rotation.x=-sw;r.limbs[2].rotation.x=-sw*0.6;r.limbs[3].rotation.x=sw*0.6;
+    if(r.limbs.length){r.limbs[0].rotation.x=sw;r.limbs[1].rotation.x=-sw;r.limbs[2].rotation.x=-sw*0.6;r.limbs[3].rotation.x=sw*0.6}else r.g.rotation.z=sw*0.3;
     if(r.g.position.y<-30){scene.remove(r.g);ragdolls.splice(i,1);if(gunHeld===r)gunHeld=null}}}
 function step(dt){
   const xr=renderer.xr.isPresenting;
