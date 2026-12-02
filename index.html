@@ -80,7 +80,8 @@ const LS={get(k,d=''){try{const v=localStorage.getItem(k);return v===null?d:v}ca
 if(QS.has('reset'))['ar_sb_url','ar_sb_key','ar_name','ar_col','ar_room','ar_bots','ar_sens','ar_vol'].forEach(k=>LS.del(k));
 const V3=THREE.Vector3,clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),rand=(a,b)=>a+Math.random()*(b-a),pick=a=>a[Math.random()*a.length|0];
 const wrapA=a=>((a+Math.PI)%(2*Math.PI)+2*Math.PI)%(2*Math.PI)-Math.PI;
-const G=9.8,BR=0.25,HR=0.07,VR_MAXV=8.5;
+// VR_SCALE: in VR your tracked body (head height and arm reach) is scaled up, so you're a big ape whose hands still reach the ground
+const G=9.8,BR=0.25,HR=0.07,VR_MAXV=8.5,VR_SCALE=1.15,VR_BODY=0.6;
 const COLS=['#4dabf7','#ff8a3d','#51cf66','#f06595','#fcc419','#b197fc','#e8e8e8','#454b54','#20c997','#ff6b6b'];
 const SERVERS=['server1','server2','server3','server4'];
 const AD=['Swift','Mighty','Sneaky','Wild','Cosmic','Grumpy','Jolly','Funky'],AN=['Ape','Monkey','Chimp','Gibbon','Baboon','Lemur','Yeti','Kong'];
@@ -543,7 +544,7 @@ class Avatar{
       if(sA.distanceTo(l)+sB.distanceTo(r)>sA.distanceTo(r)+sB.distanceTo(l)){const t=sA;sA=sB;sB=t}
       limb(this.al,sA,l,0.055);limb(this.ar,sB,r,0.055);limb(this.tor,b,h.clone().add(new V3(0,-0.2,0)),0.17)}
     this.mat.color.set(tint);this.mat.emissive.set(em);this.updCos(cos,h,yaw)}
-  updRig(R,hp,hl,hr,yaw,vr){const s=(vr?1.1:1.18)/R.restH;this.lastS=s;
+  updRig(R,hp,hl,hr,yaw,vr){const s=(vr?0.98:1.18)/R.restH;this.lastS=s;
     this.yw=this.yw===undefined?yaw:this.yw+wrapA(yaw-this.yw)*0.3;
     const gz=new V3(hp.x,0,hp.z);if(this.gz){const dd=gz.distanceTo(this.gz);this.wph=(this.wph||0)+dd*2.2;this.gait=(this.gait||0)*0.85+Math.min(1,dd*60)*0.15}else this.gait=0;this.gz=gz;
     const ph=this.wph||0,gait=this.gait||0,fwd=new V3(-Math.sin(this.yw),0,-Math.cos(this.yw));hp=hp.clone();hp.y+=Math.abs(Math.sin(ph))*0.035*gait;
@@ -598,8 +599,8 @@ function walkPose(head,yaw,hs,grounded,st,dt){const d=new V3(Math.sin(yaw),0,Mat
 const P={vel:new V3(),grounded:false,hist:[],yaw:0,pitch:0,lastYaw:0,fly:false,jumpB:0,speedB:0,item:null,immune:0,st:{ph:0,amp:0,air:0,sw:0,cos:0},survive:0,caught:0,tags:0};
 const keys={};
 const headW=()=>camera.getWorldPosition(new V3());
-// VR body sits 0.75 m under the eyes, so VR players stand about as tall as PC players (the virtual ground is still above the real floor, so hands reach it)
-function bodyC(){const h=headW();h.y-=XR()?0.75:0.9;return h}
+// body centre under the eyes. In VR the ground ends up ~0.85 m below your eyes; with VR_SCALE your hanging hands reach ~1 m down, so they touch it
+function bodyC(){const h=headW();h.y-=XR()?VR_BODY:0.9;return h}
 const hands=[0,1].map(i=>{const g=renderer.xr.getControllerGrip(i);rig.add(g);
   const vis=new THREE.Mesh(sph(0.085),new THREE.MeshLambertMaterial({map:TX.fur,color:myCol}));vis.visible=false;scene.add(vis);
   const ray=renderer.xr.getController(i);rig.add(ray);
@@ -641,8 +642,10 @@ function stepVR(dt){
     if(ADM.noclip){rig.position.addScaledVector(P.vel,dt);rig.updateMatrixWorld(true)}else subMove(dt);return}
   let n=0;const sh=new V3();
   for(const h of hands){if(!h.g.visible){h.prevT=false;h.hit=false;continue}
-    const lp=h.g.position.clone(),r=collide(h.g.getWorldPosition(new V3()),HR);
-    if(r.hit){n++;if(h.prevT)sh.add(h.prev.clone().sub(lp).applyQuaternion(rig.quaternion));else{buzz(h,0.35);SFX.tap()}}
+    // touch test with a little slack: the hand is pushed out to exactly HR from a surface, so test HR+2.5 cm to keep the contact
+    // from flickering on and off every frame (a flickering contact never builds an arm stroke)
+    const lp=h.g.position.clone(),r=collide(h.g.getWorldPosition(new V3()),HR+0.025);
+    if(r.hit){n++;if(h.prevT)sh.add(h.prev.clone().sub(lp).applyQuaternion(rig.quaternion).multiplyScalar(rig.scale.x));else{buzz(h,0.35);SFX.tap()}}
     h.prev=lp;h.prevT=r.hit;h.hit=r.hit}
   P.grounded=false;
   if(n){sh.divideScalar(n);if(sh.length()>0.6)sh.setLength(0.6);rig.position.add(sh);rig.updateMatrixWorld(true);
@@ -1086,7 +1089,7 @@ function renderMirror(pose){if(!curMap||curMap.name!=='park')return;const hp=pos
   if(!selfAv)selfAv=new Avatar();selfAv.setVisible(true);selfAv.tag.visible=false;selfAv.update(pose.h,pose.l,pose.r,pose.b,pose.y,XR(),myCol,amInfected(),'',cosKey(),pose.p);
   const hid=[...fpA.arms,...fpA.hands,...hands.map(h=>h.vis),m.mesh].filter(o=>o.visible);hid.forEach(o=>o.visible=false);
   mirCam.position.copy(m.pos).addScaledVector(m.n,0.08);mirCam.lookAt(hp.x,hp.y-0.35,hp.z);
-  renderer.setRenderTarget(m.rt);renderer.render(scene,mirCam);renderer.setRenderTarget(null);hid.forEach(o=>o.visible=true);selfAv.setVisible(false)}
+  const xrOn=renderer.xr.enabled;renderer.xr.enabled=false;renderer.setRenderTarget(m.rt);renderer.render(scene,mirCam);renderer.xr.enabled=xrOn;renderer.setRenderTarget(null);hid.forEach(o=>o.visible=true);selfAv.setVisible(false)}
 // ---- generated pictures of each cosmetic (rendered once from the 3D model) ----
 const THUMBS={},thumbScene=new THREE.Scene(),thumbCam=new THREE.PerspectiveCamera(32,1,0.05,10),thumbRT=new THREE.WebGLRenderTarget(128,128);
 thumbScene.add(new THREE.HemisphereLight(0xffffff,0x445566,1.0));{const tl=new THREE.DirectionalLight(0xffffff,0.7);tl.position.set(-1,2,-2);thumbScene.add(tl)}
@@ -1252,8 +1255,8 @@ const bVR=$('bVR');let xrSession=null;
 if(navigator.xr)navigator.xr.isSessionSupported('immersive-vr').then(ok=>{bVR.disabled=!ok;bVR.textContent=ok?'Enter VR':'VR not available'}).catch(()=>{bVR.textContent='VR not available'});else bVR.textContent='VR not available';
 bVR.onclick=async()=>{ac();if(xrSession){xrSession.end();return}
   try{xrSession=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor','bounded-floor']});renderer.xr.setReferenceSpaceType('local-floor');await renderer.xr.setSession(xrSession);
-    started=true;menuOpen=false;startEl.style.display='none';termView=null;vrHud.visible=true;camera.rotation.set(0,0,0);rig.rotation.y=P.yaw;respawn();
-    xrSession.addEventListener('end',()=>{xrSession=null;vrHud.visible=false;rig.rotation.y=0;camera.position.set(0,1.2,0);camera.quaternion.set(0,0,0,1);P.hist.length=0;respawn();openMenu()})}
+    started=true;menuOpen=false;startEl.style.display='none';termView=null;vrHud.visible=true;camera.rotation.set(0,0,0);rig.rotation.y=P.yaw;rig.scale.setScalar(VR_SCALE);respawn();
+    xrSession.addEventListener('end',()=>{xrSession=null;vrHud.visible=false;rig.rotation.y=0;rig.scale.setScalar(1);camera.position.set(0,1.2,0);camera.quaternion.set(0,0,0,1);P.hist.length=0;respawn();openMenu()})}
   catch(e){bVR.textContent='VR failed to start';console.warn(e)}};
 
 // ---- keyboard / mouse ----
@@ -1321,7 +1324,7 @@ function renderTV(){if(!curMap||curMap.name!=='lobby'||S.mode!=='monster'||S.ph!
   lobby.g.visible=false;manse.g.visible=true;const fog=scene.fog,bg=scene.background;scene.fog=manse.fog;scene.background=manse.bg;
   const hid=[...fpA.arms,...fpA.hands,...hands.map(h=>h.vis)].filter(o=>o.visible);hid.forEach(o=>o.visible=false);
   for(const p of NET.peers.values()){if(p.mv)p.mv.visible=p.map==='manse';p.av.setVisible(p.map==='manse'&&p.id!==S.mon)}const e=ENT.get('ai');if(e)e.vis.visible=true;
-  renderer.setRenderTarget(tvRT);renderer.render(scene,tvCam);renderer.setRenderTarget(null);
+  const xrOn=renderer.xr.enabled;renderer.xr.enabled=false;renderer.setRenderTarget(tvRT);renderer.render(scene,tvCam);renderer.xr.enabled=xrOn;renderer.setRenderTarget(null);
   manse.g.visible=false;lobby.g.visible=true;scene.fog=fog;scene.background=bg;hid.forEach(o=>o.visible=true);
   for(const p of NET.peers.values()){if(p.mv)p.mv.visible=p.map==='lobby';p.av.setVisible(p.map==='lobby'&&p.id!==S.mon)}if(e)e.vis.visible=false}
 
