@@ -81,7 +81,10 @@ if(QS.has('reset'))['ar_sb_url','ar_sb_key','ar_name','ar_col','ar_room','ar_bot
 const V3=THREE.Vector3,clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),rand=(a,b)=>a+Math.random()*(b-a),pick=a=>a[Math.random()*a.length|0];
 const wrapA=a=>((a+Math.PI)%(2*Math.PI)+2*Math.PI)%(2*Math.PI)-Math.PI;
 // VR_SCALE: in VR your tracked body (head height and arm reach) is scaled up, so you're a big ape whose hands still reach the ground
-const G=9.8,BR=0.25,HR=0.07,VR_MAXV=8.5,VR_SCALE=1.15,VR_BODY=0.6;
+const G=9.8,BR=0.25,HR=0.07,VR_MAXV=8.5;
+// VR calibration (saved per device): eye = how far the ground sits below your eyes (world metres), scale = arm length multiplier
+const VR_DEF={eye:0.85,scale:1.15};let VRC=Object.assign({},VR_DEF);
+try{const s=JSON.parse(LS.get('ar_vrcal','null'));if(s&&s.eye>=0.45&&s.eye<=1.6&&s.scale>=0.7&&s.scale<=2.2)VRC={eye:s.eye,scale:s.scale}}catch(e){}
 const COLS=['#4dabf7','#ff8a3d','#51cf66','#f06595','#fcc419','#b197fc','#e8e8e8','#454b54','#20c997','#ff6b6b'];
 const SERVERS=['server1','server2','server3','server4'];
 const AD=['Swift','Mighty','Sneaky','Wild','Cosmic','Grumpy','Jolly','Funky'],AN=['Ape','Monkey','Chimp','Gibbon','Baboon','Lemur','Yeti','Kong'];
@@ -600,7 +603,7 @@ const P={vel:new V3(),grounded:false,hist:[],yaw:0,pitch:0,lastYaw:0,fly:false,j
 const keys={};
 const headW=()=>camera.getWorldPosition(new V3());
 // body centre under the eyes. In VR the ground ends up ~0.85 m below your eyes; with VR_SCALE your hanging hands reach ~1 m down, so they touch it
-function bodyC(){const h=headW();h.y-=XR()?VR_BODY:0.9;return h}
+function bodyC(){const h=headW();h.y-=XR()?VRC.eye-BR:0.9;return h}
 const hands=[0,1].map(i=>{const g=renderer.xr.getControllerGrip(i);rig.add(g);
   const vis=new THREE.Mesh(sph(0.085),new THREE.MeshLambertMaterial({map:TX.fur,color:myCol}));vis.visible=false;scene.add(vis);
   const ray=renderer.xr.getController(i);rig.add(ray);
@@ -636,9 +639,10 @@ function stepPC(dt){
   P.grounded=false;subMove(dt)}
 function stepVR(dt){
   const rh=handBy('right'),lh=handBy('left'),ra=(rh.gp&&rh.gp.axes)||[],la=(lh.gp&&lh.gp.axes)||[];
+  if(VRCAL.on)vrCalStep(dt,la,ra);
   const sx=ra[2]||0;if(Math.abs(sx)>0.7&&!P.snapLock){P.snapLock=true;const hp=headW();rig.rotation.y-=Math.sign(sx)*Math.PI/6;rig.updateMatrixWorld(true);const hp2=headW();rig.position.x+=hp.x-hp2.x;rig.position.z+=hp.z-hp2.z;rig.updateMatrixWorld(true)}
   else if(Math.abs(sx)<0.3)P.snapLock=false;
-  if(flying()){const fw=new V3();camera.getWorldDirection(fw);const sd=new V3(-fw.z,0,fw.x).normalize(),fs=6*ADM.speed*(P.fly?1:1.4);P.vel.copy(fw.multiplyScalar(-(la[3]||0)*fs)).addScaledVector(sd,(la[2]||0)*fs);P.vel.y-=(ra[3]||0)*fs;P.grounded=false;
+  if(flying()&&!VRCAL.on){const fw=new V3();camera.getWorldDirection(fw);const sd=new V3(-fw.z,0,fw.x).normalize(),fs=6*ADM.speed*(P.fly?1:1.4);P.vel.copy(fw.multiplyScalar(-(la[3]||0)*fs)).addScaledVector(sd,(la[2]||0)*fs);P.vel.y-=(ra[3]||0)*fs;P.grounded=false;
     if(ADM.noclip){rig.position.addScaledVector(P.vel,dt);rig.updateMatrixWorld(true)}else subMove(dt);return}
   let n=0;const sh=new V3();
   for(const h of hands){if(!h.g.visible){h.prevT=false;h.hit=false;continue}
@@ -1255,8 +1259,8 @@ const bVR=$('bVR');let xrSession=null;
 if(navigator.xr)navigator.xr.isSessionSupported('immersive-vr').then(ok=>{bVR.disabled=!ok;bVR.textContent=ok?'Enter VR':'VR not available'}).catch(()=>{bVR.textContent='VR not available'});else bVR.textContent='VR not available';
 bVR.onclick=async()=>{ac();if(xrSession){xrSession.end();return}
   try{xrSession=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor','bounded-floor']});renderer.xr.setReferenceSpaceType('local-floor');await renderer.xr.setSession(xrSession);
-    started=true;menuOpen=false;startEl.style.display='none';termView=null;vrHud.visible=true;camera.rotation.set(0,0,0);rig.rotation.y=P.yaw;rig.scale.setScalar(VR_SCALE);respawn();
-    xrSession.addEventListener('end',()=>{xrSession=null;vrHud.visible=false;rig.rotation.y=0;rig.scale.setScalar(1);camera.position.set(0,1.2,0);camera.quaternion.set(0,0,0,1);P.hist.length=0;respawn();openMenu()})}
+    started=true;menuOpen=false;startEl.style.display='none';termView=null;vrHud.visible=true;camera.rotation.set(0,0,0);rig.rotation.y=P.yaw;rig.scale.setScalar(VRC.scale);respawn();if(!LS.get('ar_vrcal'))setTimeout(()=>toast('Too high or too far? Click the LEFT stick to calibrate your height','#74c0fc',6000),2500);
+    xrSession.addEventListener('end',()=>{xrSession=null;vrHud.visible=false;VRCAL.on=false;VRCAL.panel.visible=false;VRCAL.ring.visible=false;rig.rotation.y=0;rig.scale.setScalar(1);camera.position.set(0,1.2,0);camera.quaternion.set(0,0,0,1);P.hist.length=0;respawn();openMenu()})}
   catch(e){bVR.textContent='VR failed to start';console.warn(e)}};
 
 // ---- keyboard / mouse ----
@@ -1290,10 +1294,33 @@ if(isTouch){const joy=$('joy'),knob=$('knob');let look=null;
   const tb=(id,down,up)=>{const el=$(id);el.addEventListener('touchstart',e=>{e.preventDefault();e.stopPropagation();ac();down()},{passive:false});if(up)el.addEventListener('touchend',e=>{e.preventDefault();up()},{passive:false})};
   tb('tJump',()=>touch.jump=true,()=>touch.jump=false);tb('tAct',()=>{if(termView)exitTerm();else if(nearTerminal())enterTerm();else primary(null,0)});tb('tItem',()=>useItem(null));tb('tMenu',()=>{if(termView)exitTerm();else openMenu()})}
 // ---- VR buttons ----
+// ---- VR calibration: left stick click opens it. Left stick up/down = height (distance from your eyes to the ground),
+// right stick up/down = arm length. Trigger = APPLY (saved), grip = reset, B/Y = cancel. Changes show in real time.
+const VRCAL={on:false,saved:null,n:0,cv:document.createElement('canvas'),
+  ring:new THREE.Mesh(new THREE.RingGeometry(0.35,0.5,32),new THREE.MeshBasicMaterial({color:0x51cf66,side:THREE.DoubleSide,transparent:true,opacity:0.85,depthWrite:false}))};
+VRCAL.cv.width=512;VRCAL.cv.height=256;VRCAL.tex=new THREE.CanvasTexture(VRCAL.cv);
+VRCAL.panel=new THREE.Mesh(new THREE.PlaneGeometry(0.6,0.3),new THREE.MeshBasicMaterial({map:VRCAL.tex,transparent:true,depthTest:false}));
+VRCAL.panel.position.set(0,-0.08,-0.75);VRCAL.panel.renderOrder=999;VRCAL.panel.visible=false;camera.add(VRCAL.panel);
+VRCAL.ring.rotation.x=-Math.PI/2;VRCAL.ring.visible=false;scene.add(VRCAL.ring);
+function applyVRScale(s){s=clamp(s,0.7,2.2);const hp=headW();rig.scale.setScalar(s);rig.updateMatrixWorld(true);rig.position.add(hp.sub(headW()));rig.updateMatrixWorld(true);VRC.scale=s}
+function vrCalDraw(){const x=VRCAL.cv.getContext('2d');x.fillStyle='rgba(8,12,22,.88)';x.fillRect(0,0,512,256);x.strokeStyle='#51cf66';x.lineWidth=4;x.strokeRect(2,2,508,252);
+  x.fillStyle='#fff';x.textAlign='center';x.font='bold 30px sans-serif';x.fillText('VR CALIBRATION',256,38);x.textAlign='left';x.font='22px sans-serif';
+  x.fillStyle='#ffd43b';x.fillText('Height (left stick): ground '+VRC.eye.toFixed(2)+' m below eyes',20,84);x.fillText('Arm length (right stick): x'+VRC.scale.toFixed(2),20,120);
+  x.fillStyle='#cfd6e4';x.font='19px sans-serif';x.fillText('Stick UP = ground farther / arms longer. DOWN = closer / shorter.',20,156);
+  x.fillStyle='#51cf66';x.font='bold 22px sans-serif';x.fillText('TRIGGER = APPLY',20,200);x.fillStyle='#74c0fc';x.fillText('GRIP = RESET',250,200);x.fillStyle='#ff8787';x.fillText('B / Y = CANCEL',20,236);VRCAL.tex.needsUpdate=true}
+function vrCalStart(){VRCAL.on=true;VRCAL.saved={eye:VRC.eye,scale:VRC.scale};VRCAL.panel.visible=true;VRCAL.ring.visible=true;vrCalDraw();SFX.click()}
+function vrCalEnd(ok){if(ok){LS.set('ar_vrcal',JSON.stringify(VRC));toast('Calibration applied','#51cf66',1500);SFX.win()}else if(VRCAL.saved){VRC.eye=VRCAL.saved.eye;applyVRScale(VRCAL.saved.scale);toast('Calibration cancelled','#ccc',1200)}
+  VRCAL.on=false;VRCAL.panel.visible=false;VRCAL.ring.visible=false}
+function vrCalReset(){VRC.eye=VR_DEF.eye;applyVRScale(VR_DEF.scale);vrCalDraw();SFX.click()}
+function vrCalStep(dt,la,ra){const dz=v=>Math.abs(v)<0.2?0:v;
+  VRC.eye=clamp(VRC.eye-dz(la[3]||0)*0.4*dt,0.45,1.6);const rs=dz(ra[3]||0);if(rs)applyVRScale(VRC.scale-rs*0.25*dt);
+  const b=bodyC();VRCAL.ring.position.set(b.x,b.y-BR+0.02,b.z);VRCAL.n++;if(VRCAL.n%6===0)vrCalDraw()}
 function vrButtons(){if(!XR())return;for(const h of hands){const gp=h.gp;if(!gp)continue;const b=i=>!!(gp.buttons[i]&&gp.buttons[i].pressed),edge=i=>{const v=b(i),was=h.btn[i];h.btn[i]=v;return v&&!was};
+  if(VRCAL.on){const e0=edge(0),e1=edge(1),e5=edge(5);edge(3);edge(4);if(e0)vrCalEnd(true);else if(e1)vrCalReset();else if(e5)vrCalEnd(false);continue}
+  const e3=edge(3);if(e3&&h.handed==='left'){edge(0);edge(1);vrCalStart();continue}
   if(edge(0))primary(h);if(edge(1))useItem(h);if(edge(4))toggleFlash(h);
   if(edge(5)&&S.mode==='sandbox'){BLK.sel=(BLK.sel+1)%BLOCKS.length;toast(BLOCKS[BLK.sel][1],'#fff',700)}
-  if(edge(3)&&h.handed==='right'&&S.mode==='sandbox'){P.fly=!P.fly;P.vel.set(0,0,0);toast('Fly '+(P.fly?'on':'off'),'#fff',800)}}}
+  if(e3&&h.handed==='right'&&S.mode==='sandbox'){P.fly=!P.fly;P.vel.set(0,0,0);toast('Fly '+(P.fly?'on':'off'),'#fff',800)}}}
 // ---- flashlight ----
 // wide soft beam; in VR it follows the controller's pointing direction (target-ray space), on PC the camera
 const flash=new THREE.SpotLight(0xfff1c8,3.2,38,Math.PI/5,0.55,1);flash.visible=false;const flashT=new THREE.Object3D();flashT.position.set(0,0,-10);flash.target=flashT;let flashHolder=null;
