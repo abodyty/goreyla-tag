@@ -84,7 +84,7 @@ const wrapA=a=>((a+Math.PI)%(2*Math.PI)+2*Math.PI)%(2*Math.PI)-Math.PI;
 const G=9.8,BR=0.25,HR=0.07,VR_MAXV=8.5;
 // VR calibration (saved per device): eye = how far the ground sits below your eyes (world metres), scale = arm length multiplier
 const VR_DEF={eye:0.85,scale:1.15};let VRC=Object.assign({},VR_DEF);
-try{const s=JSON.parse(LS.get('ar_vrcal','null'));if(s&&s.eye>=0.45&&s.eye<=1.6&&s.scale>=0.7&&s.scale<=2.2)VRC={eye:s.eye,scale:s.scale}}catch(e){}
+try{const s=JSON.parse(LS.get('ar_vrcal','null'));if(s&&s.eye>=0.35&&s.eye<=1.6&&s.scale>=0.7&&s.scale<=2.2)VRC={eye:s.eye,scale:s.scale}}catch(e){}
 const COLS=['#4dabf7','#ff8a3d','#51cf66','#f06595','#fcc419','#b197fc','#e8e8e8','#454b54','#20c997','#ff6b6b'];
 const SERVERS=['server1','server2','server3','server4'];
 const AD=['Swift','Mighty','Sneaky','Wild','Cosmic','Grumpy','Jolly','Funky'],AN=['Ape','Monkey','Chimp','Gibbon','Baboon','Lemur','Yeti','Kong'];
@@ -432,7 +432,10 @@ function setupBackrooms(g){const root=g.scene,m=backrooms;m.g.add(root);root.upd
   if(cells.length){cells.sort((p,q)=>p.lengthSq()-q.lengthSq());const s=cells[0];m.spawns=[[s.x,0.3,s.z]];
     const near=cells.filter(p=>p.distanceTo(s)<2.2&&p.distanceTo(s)>0.5).slice(0,4);near.forEach(p=>m.spawns.push([p.x,0.3,p.z]));
     const far=cells.slice().sort((p,q)=>q.distanceTo(s)-p.distanceTo(s));m.monSpawns=[far[0],far[Math.min(far.length-1,6)],far[Math.min(far.length-1,14)]].map(p=>[p.x,0.5,p.z]);
-    tape(m,s.x,s.z,2.6)}
+    tape(m,s.x,s.z,2.6);
+    // game mode board inside the safe zone, facing the spawn, on the first side that has open floor
+    {let best=null;for(const d of [[0,-1],[0,1],[1,0],[-1,0]]){const bx=s.x+d[0]*1.9,bz=s.z+d[1]*1.9,c=navCell(m.nav,bx,bz);if(navFree(m.nav,c[0],c[1])){best=[bx,bz,Math.atan2(-d[0],-d[1])];break}}
+      if(!best)best=[s.x,s.z-1.9,0];mkModeBoard(m,best[0],0,best[1],best[2])}}
   else m.spawns=[[0,0.3,0]];
   m.loaded=true;console.log('[backrooms] '+cells.length+' walkable cells')}
 
@@ -645,16 +648,20 @@ function stepVR(dt){
   if(flying()&&!VRCAL.on){const fw=new V3();camera.getWorldDirection(fw);const sd=new V3(-fw.z,0,fw.x).normalize(),fs=6*ADM.speed*(P.fly?1:1.4);P.vel.copy(fw.multiplyScalar(-(la[3]||0)*fs)).addScaledVector(sd,(la[2]||0)*fs);P.vel.y-=(ra[3]||0)*fs;P.grounded=false;
     if(ADM.noclip){rig.position.addScaledVector(P.vel,dt);rig.updateMatrixWorld(true)}else subMove(dt);return}
   let n=0;const sh=new V3();
-  for(const h of hands){if(!h.g.visible){h.prevT=false;h.hit=false;continue}
+  for(const h of hands){if(!h.g.visible||VRCAL.on){h.prevT=false;h.hit=false;continue}   // while calibrating, hands don't hold you up: gravity settles you onto the ground
     // touch test with a little slack: the hand is pushed out to exactly HR from a surface, so test HR+2.5 cm to keep the contact
     // from flickering on and off every frame (a flickering contact never builds an arm stroke)
     const lp=h.g.position.clone(),r=collide(h.g.getWorldPosition(new V3()),HR+0.025);
     if(r.hit){n++;if(h.prevT)sh.add(h.prev.clone().sub(lp).applyQuaternion(rig.quaternion).multiplyScalar(rig.scale.x));else{buzz(h,0.35);SFX.tap()}}
-    h.prev=lp;h.prevT=r.hit;h.hit=r.hit}
+    h.prev=lp;h.prevT=r.hit;h.hit=r.hit;h.floor=r.hit&&r.ns.every(nv=>nv.y>0.7)}
   P.grounded=false;
   if(n){sh.divideScalar(n);if(sh.length()>0.6)sh.setLength(0.6);rig.position.add(sh);rig.updateMatrixWorld(true);
-    for(const h of hands)if(h.hit){rig.position.add(collide(h.g.getWorldPosition(new V3()),HR).push);rig.updateMatrixWorld(true)}
-    P.vel.set(0,0,0);P.hist.push(sh.clone().divideScalar(dt));if(P.hist.length>6)P.hist.shift();bodyCollide()}
+    // a hand pressed into a wall or ceiling is pushed out, but a hand in the FLOOR never lifts you: your height comes only from the calibration
+    // (otherwise hands hanging below the ground would raise your whole body and undo any height setting)
+    for(const h of hands)if(h.hit){const cr=collide(h.g.getWorldPosition(new V3()),HR),pu=cr.push;if(pu.y>0&&cr.ns.some(nv=>nv.y>0.7))pu.y=0;rig.position.add(pu);rig.updateMatrixWorld(true)}
+    P.vel.set(0,0,0);P.hist.push(sh.clone().divideScalar(dt));if(P.hist.length>6)P.hist.shift();bodyCollide()
+    // hands only resting on the floor (not pushing): sink onto the ground instead of hovering on them, down to your calibrated height
+    if(sh.length()<0.003&&hands.every(h=>!h.hit||h.floor)){rig.position.y-=2.0*dt;rig.updateMatrixWorld(true);bodyCollide()}}
   else{if(P.hist.length){const a=new V3();P.hist.forEach(v=>a.add(v));a.divideScalar(P.hist.length).multiplyScalar(1.1*ADM.speed);const mx=VR_MAXV*(P.speedB>0?1.6:1)*(amInfected()?1.1:1)*ADM.speed;if(a.length()>mx)a.setLength(mx);P.vel.copy(a);P.hist.length=0}
     P.vel.y-=G*dt;P.vel.multiplyScalar(1-0.08*dt);subMove(dt)}
   if(P.grounded&&!n){const f=Math.max(0,1-14*dt);P.vel.x*=f;P.vel.z*=f}}
@@ -681,8 +688,17 @@ const myMon=new MonsterVis();myMon.visible=false;
 // =====================================================================================
 function freshState(mode){return{mode,ph:mode==='monster'?'lobby':'play',tl:mode==='monster'?12:240,inf:[],dead:[],mon:null,bots:[],mons:[],pk:[],msg:'',rd:0}}
 let S=freshState(MODES[QS.get('mode')]?QS.get('mode'):'infection');
-const NET={sb:null,ch:null,online:false,ready:false,status:'Offline',peers:new Map(),present:[myId],host:myId,gsT:0,poseT:0,enT:0};
+const NET={sb:null,ch:null,online:false,ready:false,status:'Offline',peers:new Map(),present:[myId],host:myId,gsT:0,poseT:0,enT:0,known:null,joinAt:performance.now(),aloneOK:false};
 const isHost=()=>NET.host===myId;
+// Host election that never lets a new joiner take over: the room keeps the host it already has. A joiner waits (up to 2.5 s) to hear the
+// host's state; only if nobody answers does it fall back to "lowest id". Without this, a refreshed player with a lucky id became host
+// and pushed a fresh Infection state onto the whole room.
+function updHost(){const p=NET.present,now=performance.now();
+  if(p.length<=1){if(now-NET.joinAt>3000)NET.aloneOK=true;NET.host=myId;if(!NET.known||NET.known===myId)NET.known=null;return}
+  if(NET.aloneOK&&!NET.known){NET.known=myId;NET.aloneOK=false}   // I was alone for a while: the people who joined me follow me
+  if(NET.known&&(NET.known===myId||p.includes(NET.known))){NET.host=NET.known;return}
+  NET.known=null;
+  NET.host=(now-NET.joinAt<2500)?(p.find(id=>id!==myId)||myId):p[0]}
 const amInfected=()=>S.mode==='infection'&&S.inf.includes(myId);
 const isMonsterMe=()=>S.mode==='monster'&&S.ph==='round'&&S.mon===myId;
 const amDead=()=>S.mode==='monster'&&S.dead.includes(myId);
@@ -694,7 +710,7 @@ function sbCfg(){return{url:SB_URL_DEFAULT,key:SB_KEY_DEFAULT}}   // Supabase is
 function setNet(t){NET.status=t;$('net').textContent=t+'  ·  you are '+myId;termDirty=true}
 function connect(){
   if(NET.ch&&NET.sb){NET.sb.removeChannel(NET.ch);NET.ch=null}
-  NET.online=false;NET.ready=false;NET.present=[myId];NET.host=myId;for(const id of [...NET.peers.keys()])rmPeer(id);
+  NET.online=false;NET.ready=false;NET.present=[myId];NET.host=myId;NET.known=null;NET.aloneOK=false;NET.joinAt=performance.now();for(const id of [...NET.peers.keys()])rmPeer(id);
   const c=sbCfg();if(!c.url||!c.key){setNet('Solo mode (no server set)');return}
   if(!window.supabase){setNet('Supabase library failed to load - solo mode');return}
   setNet('Connecting to '+room+'…');
@@ -710,7 +726,7 @@ function joinRoom(r){r=(r||'').toLowerCase().replace(/[^a-z0-9]/g,'').slice(0,12
   const prev=S;S=freshState(S.mode);onStateChanged(prev);connect();refreshMenu();termDirty=true}
 function onSync(){if(!NET.ch)return;const st=NET.ch.presenceState();NET.present=[...new Set([myId,...Object.keys(st)])].sort();
   for(const id of [...NET.peers.keys()])if(!NET.present.includes(id))rmPeer(id);
-  const was=NET.host;NET.host=NET.present[0];if(NET.host===myId&&was!==myId){NET.gsT=0}refreshMenu()}
+  const was=NET.host;updHost();if(NET.host===myId&&was!==myId){NET.gsT=0}refreshMenu()}
 function onJoin(e){if(isHost()&&e.key!==myId){NET.gsT=0;if(BLK.map.size)setTimeout(sendBlocks,500)}}
 function rmPeer(id){const p=NET.peers.get(id);if(!p)return;p.av.dispose();if(p.mv)p.mv.dispose();NET.peers.delete(id)}
 function onPose(m){if(!m||m.i===myId||!m.h)return;let p=NET.peers.get(m.i);if(!p){p={id:m.i,buf:[],av:new Avatar(),mv:null,pose:null};NET.peers.set(m.i,p)}
@@ -719,7 +735,11 @@ const lv=(a,b,k)=>new V3(a[0]+(b[0]-a[0])*k,a[1]+(b[1]-a[1])*k,a[2]+(b[2]-a[2])*
 function sample(buf,t,keys){if(!buf.length)return null;let a=buf[0],b=buf[buf.length-1],k=1;
   if(t<=a.rt){b=a;k=0}else if(t<b.rt){for(let i=0;i<buf.length-1;i++)if(buf[i].rt<=t&&buf[i+1].rt>=t){a=buf[i];b=buf[i+1];k=(t-a.rt)/((b.rt-a.rt)||1);break}}else a=b;
   const o={y:a.y+wrapA(b.y-a.y)*k,p:(a.pt||0)+((b.pt||0)-(a.pt||0))*k};for(const kk of keys)o[kk]=lv(a[kk],b[kk],k);return o}
-function onGS(m){if(!m||!m.s||m.from===myId)return;if(m.from!==NET.host)return;const prev=S;S=m.s;onStateChanged(prev)}
+function onGS(m){if(!m||!m.s||m.from===myId||typeof m.from!=='string')return;
+  if(NET.known===myId){if(m.from<myId)NET.known=m.from;else return}               // two hosts met: the lower id keeps it
+  else if(NET.known&&NET.present.includes(NET.known)&&m.from!==NET.known)return;   // only the room's host can set the state
+  else NET.known=m.from;
+  NET.host=NET.known;const prev=S;S=m.s;onStateChanged(prev)}
 function hostCommit(prev){NET.gsT=0;onStateChanged(prev)}
 function onEv(e){if(!e)return;
   if(e.k==='mode'){if(isHost()&&MODES[e.m])hostSetMode(e.m)}
@@ -765,8 +785,11 @@ function syncEntities(){const want=wantedEnts(),ids=new Set(want.map(w=>w[0]));
   for(const [id,e] of ENT)if(!ids.has(id)||e.mode!==S.mode){e.vis.dispose();ENT.delete(id)}
   for(const [id,kind] of want)if(!ENT.has(id)){const e={id,kind,mode:S.mode,p:new V3(),v:new V3(),yaw:0,spd:0,run:false,buf:[],ground:false,jt:1+Math.random()*2,stun:0,kill:0,flow:null,flowT:0,st:{ph:0,amp:0,air:0},wd:null,wT:0};
     const m=maps[entMap(e)];if(kind==='bot'){e.p.copy(m.nav?navRandom(m.nav):new V3()).add(new V3(0,0.6,0));e.col=COLS[(id.charCodeAt(1)*3)%COLS.length];e.name=BOT_NAMES[(id.charCodeAt(1)-48)%BOT_NAMES.length];e.vis=new Avatar()}
-    else{const sp=m.monSpawns.length?m.monSpawns[(parseInt(id.slice(1))||0)%m.monSpawns.length]:[0,0.5,0];e.p.set(sp[0],sp[1]+0.3,sp[2]);e.vis=new MonsterVis()}
+    else{e.vis=new MonsterVis();placeMon(e)}
     ENT.set(id,e)}}
+// put a monster on a spawn of the map it lives in (and remember which map that was)
+function placeMon(e){const m=maps[entMap(e)],sp=m.monSpawns.length?m.monSpawns[(parseInt(String(e.id).slice(1))||0)%m.monSpawns.length]:[0,0.5,0];
+  e.p.set(sp[0],sp[1]+0.3,sp[2]);e.v.set(0,0,0);e.flow=null;e.mapAt=entMap(e);e.offT=0;e.buf.length=0}
 function onEnt(m){if(!m||m.from!==NET.host||isHost())return;const t=performance.now();
   for(const r of m.e){const e=ENT.get(r[0]);if(!e)continue;e.buf.push({rt:t,p:[r[1],r[2],r[3]],y:r[4],spd:r[5],fl:r[6]});if(e.buf.length>8)e.buf.shift()}}
 function sendEnts(){if(!ENT.size)return;const e=[];for(const x of ENT.values())e.push([x.id,+x.p.x.toFixed(2),+x.p.y.toFixed(2),+x.p.z.toFixed(2),+x.yaw.toFixed(2),+x.spd.toFixed(1),(x.run?1:0)|(x.kill>0?2:0)]);send('en',{from:myId,e})}
@@ -800,6 +823,11 @@ function simBot(e,dt){const m=park,L=[park.phys],inf=S.inf.includes(e.id),parts=
   if(e.ground){const knee=e.p.clone();knee.y-=0.1;const ah=raycast(knee,new V3(Math.sin(e.yaw),0,Math.cos(e.yaw)),0.9,L);e.jt-=dt;if(ah||e.jt<=0){e.v.y=6.5;e.jt=1.5+Math.random()*3}}
   entPhysics(e,dt,0.3,L)}
 function simMonster(e,dt){const mm=maps[entMap(e)],L=[mm.phys];if(e.kill>0)e.kill-=dt;
+  // the horror map can change under a monster (Woods -> Backrooms when the model finishes loading): move it to the new map's spawn
+  if(e.mapAt!==mm.name)placeMon(e);
+  // stuck outside the walkable area (outside the walls, in a pocket): after 2.5 s snap it to the nearest open cell
+  if(mm.nav){const n=mm.nav,c=navCell(n,e.p.x,e.p.z);if(!navFree(n,c[0],c[1])){e.offT=(e.offT||0)+dt;
+      if(e.offT>2.5){const f=nearestFree(n,c[0],c[1]),w=f?new V3(n.x0+f[0]*n.step,n.y,n.z0+f[1]*n.step):navRandom(n);e.p.set(w.x,w.y+0.5,w.z);e.v.set(0,0,0);e.flow=null;e.offT=0}}else e.offT=0}
   let tgt=null,best=12;for(const s of smokes){const d=e.p.distanceTo(s.p);if(d<best){best=d;tgt=s.p}}
   let tp=null,td=1e9;for(const q of participants()){if(!q.human||q.map!==mm.name||q.f)continue;if(S.mode==='monster'&&S.dead.includes(q.id))continue;const d=q.p.distanceTo(e.p);if(d<td){td=d;tp=q}}
   let dir,sp=3.4;e.run=false;
@@ -925,21 +953,52 @@ function blockAct(o,d,brk){let hit=raycast(o,d,7);if(!hit)return;const p=hit.p.c
   if(brk){if(!BLK.map.has(k))return}else{if(BLK.map.has(k)||bodyC().distanceTo(new V3(c[0]+0.5,c[1]+0.5,c[2]+0.5))<1.1||Math.abs(c[0])>30||Math.abs(c[2])>30)return}
   setBlock(c,!brk,BLK.sel);sendEv({k:'blk',c,on:!brk,t:BLK.sel});SFX.tap();
   if(!brk){blocksPlaced++;if(blocksPlaced%10===0)addGores(100,'10 blocks')}}
+
+// ---- real ragdoll: a verlet skeleton of 9 joints (hips, chest, head, shoulders, elbows, hands) joined by bone-length constraints.
+// It falls, collides with the world and flops; the model's real bones are then aimed at the joints. Gravity gun: grab by the chest, throw.
+const RAG_CONS=[[0,1],[1,2],[1,3],[1,4],[3,4],[3,5],[5,7],[4,6],[6,8],[0,3],[0,4],[2,3],[2,4],[0,2]];
+const RAG_REST=[[0,0.95,0],[0,1.35,0],[0,1.68,0],[-0.28,1.32,0],[0.28,1.32,0],[-0.55,1.1,0],[0.55,1.1,0],[-0.78,0.9,0],[0.78,0.9,0]];
+function spawnRagdoll(){const tc=new THREE.Color().setHSL(Math.random(),0.7,0.55),g=new THREE.Group();BLK.g.add(g);
+  let rest=RAG_REST.map(a=>new V3(a[0],a[1],a[2])),R=null,fb=null;
+  if(MODEL.scene){try{const c=THREE.SkeletonUtils.clone(MODEL.scene);g.add(c);c.updateMatrixWorld(true);const bones=[];c.traverse(o=>{if(o.isBone)bones.push(o)});
+    let bx=new THREE.Box3().setFromObject(c);c.scale.setScalar(1.8/Math.max(0.01,bx.max.y-bx.min.y));c.updateMatrixWorld(true);bx=new THREE.Box3().setFromObject(c);c.position.y=-bx.min.y;c.updateMatrixWorld(true);
+    const d=detectRig(bones),arms=[mkArm(d.hands[0]),mkArm(d.hands[1])],head=d.head,chest=head.parent,hips=bones.find(b=>/hips/i.test(b.name))||chest.parent;
+    c.traverse(o=>{if(o.isMesh){if(!o.isSkinnedMesh)o.visible=false;o.frustumCulled=false;o.material=o.material.clone();if(o.material.color)o.material.color.copy(tc)}});
+    rest=[wpos(hips),wpos(chest),wpos(head),wpos(arms[0].up),wpos(arms[1].up),wpos(arms[0].fa),wpos(arms[1].fa),wpos(arms[0].ha),wpos(arms[1].ha)];R={c,hips,chest,head,arms}}
+    catch(e){console.warn('[ragdoll] model rig failed: '+e.message);R=null;while(g.children.length)g.remove(g.children[0]);rest=RAG_REST.map(a=>new V3(a[0],a[1],a[2]))}}
+  if(!R){const m=new THREE.MeshLambertMaterial({color:tc});fb={limbs:[[0,1,0.14],[1,2,0.07],[1,3,0.06],[1,4,0.06],[3,5,0.05],[4,6,0.05],[5,7,0.045],[6,8,0.045]].map(([a,b,r])=>({a,b,r,m:(()=>{const o=new THREE.Mesh(CYL,m);o.frustumCulled=false;g.add(o);return o})()})),head:new THREE.Mesh(new THREE.SphereGeometry(0.16,12,10),m)};g.add(fb.head)}
+  const fw=camera.getWorldDirection(new V3()).setY(0).normalize(),base=bodyC().addScaledVector(fw,3);base.y+=0.9;const off=base.clone().sub(rest[0]);
+  const pts=rest.map(p=>{const q=p.clone().add(off);return{p:q,o:q.clone()}});
+  pts.forEach((q,i)=>q.o.addScaledVector(fw,-0.03*(i%3)-0.02).add(new V3((Math.random()-.5)*0.02,0,(Math.random()-.5)*0.02)));   // a little tumble on spawn
+  const lens=RAG_CONS.map(([a,b])=>rest[a].distanceTo(rest[b]));
+  ragdolls.push({g,rig:R,fb,pts,lens,held:false,holdT:new V3(),acc:0,t:0});if(ragdolls.length>8){const o=ragdolls.shift();BLK.g.remove(o.g);if(gunHeld===o)gunHeld=null}}
+function stepRagdoll(r,dt){const g2=14*dt*dt,damp=r.held?0.92:0.996,P=r.pts;
+  for(const q of P){const vx=(q.p.x-q.o.x)*damp,vy=(q.p.y-q.o.y)*damp,vz=(q.p.z-q.o.z)*damp;q.o.copy(q.p);q.p.x+=vx;q.p.y+=vy-g2;q.p.z+=vz}
+  if(r.held){const c=P[1];c.p.lerp(r.holdT,Math.min(1,dt*14));c.o.copy(c.p)}
+  for(let it=0;it<7;it++){
+    for(let k=0;k<RAG_CONS.length;k++){const A=P[RAG_CONS[k][0]].p,B=P[RAG_CONS[k][1]].p,dx=B.x-A.x,dy=B.y-A.y,dz=B.z-A.z,L=Math.sqrt(dx*dx+dy*dy+dz*dz)||1e-6,df=(L-r.lens[k])/L*0.5;
+      A.x+=dx*df;A.y+=dy*df;A.z+=dz*df;B.x-=dx*df;B.y-=dy*df;B.z-=dz*df}
+    if(it%2===1)for(const q of P){const res=collide(q.p,0.1);if(res.hit){const f=res.ground?0.3:0.1;q.o.x+=(q.p.x-q.o.x)*f;q.o.z+=(q.p.z-q.o.z)*f}}}}
+function poseRag(r){const R=r.rig,P=r.pts.map(q=>q.p);
+  if(!R){const F=r.fb;F.limbs.forEach(l=>limb(l.m,P[l.a],P[l.b],l.r));F.head.position.copy(P[2]).add(new V3(0,0.12,0));return}
+  const to=()=>{R.c.updateMatrixWorld(true);R.c.position.add(P[0].clone().sub(wpos(R.hips)));R.c.updateMatrixWorld(true)};
+  to();aim(R.hips,R.chest,P[1]);
+  // roll the torso so the shoulder line follows the shoulder joints
+  const ax=P[1].clone().sub(P[0]).normalize(),cur=wpos(R.arms[1].up).sub(wpos(R.arms[0].up)),want=P[4].clone().sub(P[3]);cur.addScaledVector(ax,-cur.dot(ax));want.addScaledVector(ax,-want.dot(ax));
+  if(cur.lengthSq()>1e-6&&want.lengthSq()>1e-6){cur.normalize();want.normalize();const ang=Math.atan2(ax.dot(new V3().crossVectors(cur,want)),cur.dot(want)),wq=new THREE.Quaternion().setFromAxisAngle(ax,ang).multiply(R.hips.getWorldQuaternion(new THREE.Quaternion())),pq=R.hips.parent.getWorldQuaternion(new THREE.Quaternion());
+    R.hips.quaternion.copy(pq.invert().multiply(wq));R.hips.updateMatrixWorld(true)}
+  aim(R.chest,R.head,P[2]);to();
+  [0,1].forEach(i=>{aim(R.arms[i].up,R.arms[i].fa,P[5+i]);aim(R.arms[i].fa,R.arms[i].ha,P[7+i])})}
 let gunOn=false,gunHeld=null;const ragdolls=[];
-function spawnRagdoll(){const g=new THREE.Group(),tc=new THREE.Color().setHSL(Math.random(),0.7,0.55);
-  if(MODEL.scene){const c=THREE.SkeletonUtils.clone(MODEL.scene);c.updateMatrixWorld(true);let bx=new THREE.Box3().setFromObject(c);c.scale.setScalar(1.8/Math.max(0.01,bx.max.y-bx.min.y));c.updateMatrixWorld(true);bx=new THREE.Box3().setFromObject(c);c.position.y=-bx.min.y;
-    c.traverse(o=>{if(o.isMesh){o.frustumCulled=false;o.material=o.material.clone();if(o.material.color)o.material.color.copy(tc)}});g.add(c)}
-  else{const m=new THREE.MeshLambertMaterial({color:tc});const b=new THREE.Mesh(new THREE.BoxGeometry(0.4,0.6,0.25),m);b.position.y=0.9;g.add(b);const h=new THREE.Mesh(sph(0.18),m);h.position.y=1.4;g.add(h)}
-  const fw=camera.getWorldDirection(new V3()).setY(0).normalize();g.position.copy(bodyC()).addScaledVector(fw,3);g.position.y=Math.max(g.position.y,0.5);BLK.g.add(g);ragdolls.push({g,vel:new V3(),t:0,held:false})}
 function gunClick(btn){if(btn===2){if(gunHeld){gunHeld.held=false;gunHeld=null}return}
-  if(gunHeld){gunHeld.vel.copy(camera.getWorldDirection(new V3()).multiplyScalar(16));gunHeld.held=false;gunHeld=null;SFX.whoosh();return}
-  const rc=new THREE.Raycaster();rc.setFromCamera({x:0,y:0},camera);const hits=rc.intersectObjects(ragdolls.map(r=>r.g),true);if(!hits.length||hits[0].distance>12)return;
-  const top=ragdolls.find(r=>{let x=hits[0].object;while(x){if(x===r.g)return true;x=x.parent}return false});if(top){gunHeld=top;top.held=true}}
+  if(gunHeld){const fwd=camera.getWorldDirection(new V3());for(const q of gunHeld.pts)q.o.copy(q.p).addScaledVector(fwd,-0.27);gunHeld.held=false;gunHeld=null;SFX.whoosh();return}
+  const o=camera.getWorldPosition(new V3()),d=camera.getWorldDirection(new V3());let best=null,bt=12;
+  for(const r of ragdolls)for(const q of r.pts){const v=q.p.clone().sub(o),t=v.dot(d);if(t<0.3||t>bt)continue;if(v.addScaledVector(d,-t).length()<0.4){bt=t;best=r}}
+  if(best){gunHeld=best;best.held=true}}
 function updRagdolls(dt){const fw=camera.getWorldDirection(new V3()),cam=camera.getWorldPosition(new V3());
-  for(let i=ragdolls.length-1;i>=0;i--){const r=ragdolls[i];r.t+=dt;
-    if(r.held){r.g.position.lerp(cam.clone().addScaledVector(fw,2.5).sub(new V3(0,0.9,0)),Math.min(1,dt*10));r.vel.set(0,0,0)}
-    else{r.vel.y-=20*dt;r.g.position.addScaledVector(r.vel,dt);const c=r.g.position.clone().add(new V3(0,0.9,0)),res=collide(c,0.5);r.g.position.add(res.push);res.ns.forEach(nv=>{const d=r.vel.dot(nv);if(d<0)r.vel.addScaledVector(nv,-d)});if(res.ground){const f=Math.max(0,1-8*dt);r.vel.x*=f;r.vel.z*=f}}
-    r.g.rotation.z=(r.held?Math.sin(r.t*12)*0.9:Math.hypot(r.vel.x,r.vel.z)>0.5?Math.sin(r.t*8)*0.5:0)*0.3;if(r.g.position.y<-30){BLK.g.remove(r.g);ragdolls.splice(i,1)}}}
+  for(let i=ragdolls.length-1;i>=0;i--){const r=ragdolls[i];r.t+=dt;if(r.held)r.holdT.copy(cam).addScaledVector(fw,2.4).sub(new V3(0,0.3,0));
+    r.acc=Math.min(r.acc+dt,0.1);while(r.acc>=1/60){stepRagdoll(r,1/60);r.acc-=1/60}
+    poseRag(r);if(r.pts[0].p.y<-30){BLK.g.remove(r.g);ragdolls.splice(i,1);if(gunHeld===r)gunHeld=null}}}
 
 // =====================================================================================
 //  COMPUTER TERMINAL (in-world, touch screen + keyboard for VR; PC opens the menu)
@@ -1003,6 +1062,7 @@ function mkModeBoard(map,x,y,z,rot){const g=new THREE.Group();g.position.set(x,y
     const bx=(i-1.5)*0.66;mesh.position.set(bx,1.3,0.1);g.add(mesh);b.btns.push({m,mesh,x:bx,y:1.3,flash:0})});
   MBOARDS.push(b);map.boards=(map.boards||[]).concat([b]);return b}
 mkModeBoard(park,-3.25,6.2,-6,Math.PI/2);mkModeBoard(lobby,-6,0,-11.7,0);
+mkModeBoard(woods,0,0,0.9,0);   // Horror (Woods map) game mode board, inside the taped safe zone
 // ---- mode posters on the first floor walls of the hollow tree ----
 {const TC={x:0,z:-6};Object.keys(MODES).forEach((m,i)=>{const a=0.95+i*0.5,r=3.55,p=new THREE.Mesh(new THREE.PlaneGeometry(1.0,1.4),new THREE.MeshBasicMaterial({map:modePoster(m)}));
   p.position.set(TC.x+Math.sin(a)*r,7.9,TC.z+Math.cos(a)*r);p.rotation.y=a+Math.PI;park.g.add(p)})}
@@ -1307,16 +1367,20 @@ function vrCalDraw(){const x=VRCAL.cv.getContext('2d');x.fillStyle='rgba(8,12,22
   x.fillStyle='#fff';x.textAlign='center';x.font='bold 30px sans-serif';x.fillText('VR CALIBRATION',256,38);x.textAlign='left';x.font='22px sans-serif';
   x.fillStyle='#ffd43b';x.fillText('Height (left stick): ground '+VRC.eye.toFixed(2)+' m below eyes',20,84);x.fillText('Arm length (right stick): x'+VRC.scale.toFixed(2),20,120);
   x.fillStyle='#cfd6e4';x.font='19px sans-serif';x.fillText('Stick UP = ground farther / arms longer. DOWN = closer / shorter.',20,156);
-  x.fillStyle='#51cf66';x.font='bold 22px sans-serif';x.fillText('TRIGGER = APPLY',20,200);x.fillStyle='#74c0fc';x.fillText('GRIP = RESET',250,200);x.fillStyle='#ff8787';x.fillText('B / Y = CANCEL',20,236);VRCAL.tex.needsUpdate=true}
+  x.fillStyle='#51cf66';x.font='bold 22px sans-serif';x.fillText('TRIGGER = APPLY',20,194);x.fillStyle='#74c0fc';x.fillText('GRIP = RESET',250,194);x.fillStyle='#ffd43b';x.fillText('A / X = GROUND AT MY HAND',20,222);x.fillStyle='#ff8787';x.fillText('B / Y = CANCEL',20,248);VRCAL.tex.needsUpdate=true}
 function vrCalStart(){VRCAL.on=true;VRCAL.saved={eye:VRC.eye,scale:VRC.scale};VRCAL.panel.visible=true;VRCAL.ring.visible=true;vrCalDraw();SFX.click()}
 function vrCalEnd(ok){if(ok){LS.set('ar_vrcal',JSON.stringify(VRC));toast('Calibration applied','#51cf66',1500);SFX.win()}else if(VRCAL.saved){VRC.eye=VRCAL.saved.eye;applyVRScale(VRCAL.saved.scale);toast('Calibration cancelled','#ccc',1200)}
   VRCAL.on=false;VRCAL.panel.visible=false;VRCAL.ring.visible=false}
 function vrCalReset(){VRC.eye=VR_DEF.eye;applyVRScale(VR_DEF.scale);vrCalDraw();SFX.click()}
 function vrCalStep(dt,la,ra){const dz=v=>Math.abs(v)<0.2?0:v;
-  VRC.eye=clamp(VRC.eye-dz(la[3]||0)*0.4*dt,0.45,1.6);const rs=dz(ra[3]||0);if(rs)applyVRScale(VRC.scale-rs*0.25*dt);
+  VRC.eye=clamp(VRC.eye-dz(la[3]||0)*0.4*dt,0.35,1.6);const rs=dz(ra[3]||0);if(rs)applyVRScale(VRC.scale-rs*0.25*dt);
   const b=bodyC();VRCAL.ring.position.set(b.x,b.y-BR+0.02,b.z);VRCAL.n++;if(VRCAL.n%6===0)vrCalDraw()}
 function vrButtons(){if(!XR())return;for(const h of hands){const gp=h.gp;if(!gp)continue;const b=i=>!!(gp.buttons[i]&&gp.buttons[i].pressed),edge=i=>{const v=b(i),was=h.btn[i];h.btn[i]=v;return v&&!was};
-  if(VRCAL.on){const e0=edge(0),e1=edge(1),e5=edge(5);edge(3);edge(4);if(e0)vrCalEnd(true);else if(e1)vrCalReset();else if(e5)vrCalEnd(false);continue}
+  if(VRCAL.on){const e0=edge(0),e1=edge(1),e5=edge(5),e4=edge(4);edge(3);
+    if(e0)vrCalEnd(true);else if(e1)vrCalReset();else if(e5)vrCalEnd(false);
+    else if(e4){// A/X: put the ground exactly where this controller is (hold it against the floor you want, then press)
+      VRC.eye=clamp(headW().y-h.g.getWorldPosition(new V3()).y+HR,0.35,1.6);vrCalDraw();SFX.click();toast('Ground set at your hand','#51cf66',1000)}
+    continue}
   const e3=edge(3);if(e3&&h.handed==='left'){edge(0);edge(1);vrCalStart();continue}
   if(edge(0))primary(h);if(edge(1))useItem(h);if(edge(4))toggleFlash(h);
   if(edge(5)&&S.mode==='sandbox'){BLK.sel=(BLK.sel+1)%BLOCKS.length;toast(BLOCKS[BLK.sel][1],'#fff',700)}
@@ -1382,6 +1446,7 @@ function frame(){
   if(S.mode!==lastMode)onStateChanged(null);
   const wm=wantMap();if(!curMap||curMap.name!==wm||needMap){needMap=false;setMap(wm)}updPhysList();
   S.tl-=dt;
+  NET.hT=(NET.hT||0)-dt;if(NET.hT<=0){NET.hT=0.5;updHost()}
   if(isHost()&&(!NET.online||NET.ready))hostTick(dt);
   vrButtons();
   if(started)stepPlayer(dt);
